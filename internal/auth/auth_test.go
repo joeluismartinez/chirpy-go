@@ -2,6 +2,7 @@ package auth
 
 import (
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -105,5 +106,136 @@ func TestValidateJWTWrongIssuer(t *testing.T) {
 
 	if _, err := ValidateJWT(tokenString, "secret"); !errors.Is(err, jwt.ErrTokenInvalidIssuer) {
 		t.Fatalf("ValidateJWT() error = %v, want %v", err, jwt.ErrTokenInvalidIssuer)
+	}
+}
+
+func TestValidateJWTWrongAlgorithm(t *testing.T) {
+	token := jwt.NewWithClaims(jwt.SigningMethodHS512, jwt.RegisteredClaims{
+		Issuer:    tokenIssuer,
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		Subject:   uuid.New().String(),
+	})
+	tokenString, err := token.SignedString([]byte("secret"))
+	if err != nil {
+		t.Fatalf("SignedString() error = %v", err)
+	}
+
+	if _, err := ValidateJWT(tokenString, "secret"); !errors.Is(err, jwt.ErrTokenSignatureInvalid) {
+		t.Fatalf("ValidateJWT() error = %v, want %v", err, jwt.ErrTokenSignatureInvalid)
+	}
+}
+
+func TestValidateJWTNoneAlgorithm(t *testing.T) {
+	token := jwt.NewWithClaims(jwt.SigningMethodNone, jwt.RegisteredClaims{
+		Issuer:    tokenIssuer,
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		Subject:   uuid.New().String(),
+	})
+	tokenString, err := token.SignedString(jwt.UnsafeAllowNoneSignatureType)
+	if err != nil {
+		t.Fatalf("SignedString() error = %v", err)
+	}
+
+	if _, err := ValidateJWT(tokenString, "secret"); err == nil {
+		t.Fatal("ValidateJWT() error = nil, want error for alg=none")
+	}
+}
+
+func TestValidateJWTNonUUIDSubject(t *testing.T) {
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
+		Issuer:    tokenIssuer,
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		Subject:   "not-a-uuid",
+	})
+	tokenString, err := token.SignedString([]byte("secret"))
+	if err != nil {
+		t.Fatalf("SignedString() error = %v", err)
+	}
+
+	got, err := ValidateJWT(tokenString, "secret")
+	if err == nil {
+		t.Fatal("ValidateJWT() error = nil, want error for non-UUID subject")
+	}
+	if got != uuid.Nil {
+		t.Fatalf("ValidateJWT() = %v, want uuid.Nil", got)
+	}
+}
+
+func TestGetBearerToken(t *testing.T) {
+	const mockToken = "header123.payload456.signature789"
+
+	tests := []struct {
+		name    string
+		headers http.Header
+		want    string
+		wantErr bool
+	}{
+		{
+			name:    "valid bearer token",
+			headers: http.Header{"Authorization": []string{"Bearer " + mockToken}},
+			want:    mockToken,
+		},
+		{
+			name:    "no authorization header",
+			headers: http.Header{},
+			wantErr: true,
+		},
+		{
+			name:    "wrong scheme",
+			headers: http.Header{"Authorization": []string{"Basic dXNlcjpwYXNz"}},
+			wantErr: true,
+		},
+		{
+			name:    "bearer with no token",
+			headers: http.Header{"Authorization": []string{"Bearer "}},
+			wantErr: true,
+		},
+		{
+			name:    "bearer with no space or token",
+			headers: http.Header{"Authorization": []string{"Bearer"}},
+			wantErr: true,
+		},
+		{
+			name:    "empty header value",
+			headers: http.Header{"Authorization": []string{""}},
+			wantErr: true,
+		},
+		{
+			name:    "extra spaces after scheme",
+			headers: http.Header{"Authorization": []string{"Bearer    " + mockToken}},
+			want:    mockToken,
+		},
+		{
+			name:    "trailing whitespace",
+			headers: http.Header{"Authorization": []string{"Bearer " + mockToken + "  "}},
+			want:    mockToken,
+		},
+		{
+			name:    "other scheme",
+			headers: http.Header{"Authorization": []string{"Token " + mockToken}},
+			wantErr: true,
+		},
+		{
+			name:    "lowercase bearer",
+			headers: http.Header{"Authorization": []string{"bearer " + mockToken}},
+			wantErr: true,
+		},
+		{
+			name:    "bare token with no scheme",
+			headers: http.Header{"Authorization": []string{mockToken}},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := GetBearerToken(tt.headers)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("GetBearerToken() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Fatalf("GetBearerToken() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

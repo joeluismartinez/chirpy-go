@@ -2,6 +2,8 @@ package auth
 
 import (
 	"fmt"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/alexedwards/argon2id"
@@ -12,7 +14,7 @@ import (
 func HashPassword(pwd string) (string, error) {
 	hash, err := argon2id.CreateHash(pwd, argon2id.DefaultParams)
 	if err != nil {
-		return "", fmt.Errorf("Hashing password: %w", err)
+		return "", fmt.Errorf("hashing password: %w", err)
 	}
 	return hash, nil
 }
@@ -20,7 +22,7 @@ func HashPassword(pwd string) (string, error) {
 func CheckPasswordHash(pwd, hash string) (bool, error) {
 	check, err := argon2id.ComparePasswordAndHash(pwd, hash)
 	if err != nil {
-		return false, fmt.Errorf("Hash out of sync: %w", err)
+		return false, fmt.Errorf("comparing password hash: %w", err)
 	}
 	return check, nil
 }
@@ -56,4 +58,22 @@ func ValidateJWT(tokenString, tokenSecret string) (uuid.UUID, error) {
 		return uuid.Nil, fmt.Errorf("issue parsing the UUID: %w", err)
 	}
 	return userID, nil
+}
+
+func GetBearerToken(headers http.Header) (string, error) {
+	header := strings.TrimSpace(headers.Get("Authorization"))
+	if header == "" {
+		return "", fmt.Errorf("no authorization header")
+	}
+
+	const prefix = "Bearer "
+	if !strings.HasPrefix(header, prefix) {
+		return "", fmt.Errorf("authorization header is not a bearer token")
+	}
+
+	token := strings.TrimSpace(strings.TrimPrefix(header, prefix))
+	if token == "" {
+		return "", fmt.Errorf("bearer token is empty")
+	}
+	return token, nil
 }

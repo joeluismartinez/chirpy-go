@@ -23,6 +23,7 @@ type apiConfig struct {
 	fileserverHits atomic.Int32
 	dbQueries      *database.Queries
 	platform       string
+	jwtSecret      string
 }
 
 type userResponse struct {
@@ -30,6 +31,7 @@ type userResponse struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Email     string    `json:"email"`
+	Token     string    `json:"token,omitempty"`
 }
 
 type chirpResponse struct {
@@ -111,8 +113,9 @@ func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
 
 func (cfg *apiConfig) loginUser(w http.ResponseWriter, r *http.Request) {
 	type user struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
+		Email            string `json:"email"`
+		Password         string `json:"password"`
+		ExpiresInSeconds int    `json:"expires_in_seconds"`
 	}
 
 	req := user{}
@@ -122,34 +125,54 @@ func (cfg *apiConfig) loginUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	storedPassword, err := cfg.dbQueries.GetUserPassword(r.Context(), req.Email)
-	if err != nil {
-		log.Printf("Error logging in: %s", err)
-		erroMessageHandler(w, http.StatusInternalServerError, "Error retrieving password!")
+	// Missing, zero, negative, or over an hour all fall back to the 1h maximum.
+	const maxExpiresInSeconds = 3600
+	if req.ExpiresInSeconds <= 0 || req.ExpiresInSeconds > maxExpiresInSeconds {
+		req.ExpiresInSeconds = maxExpiresInSeconds
 	}
 
-	match, err := auth.CheckPasswordHash(req.Password, storedPassword.HashedPassword)
+	const badCredentials = "incorrect email or password"
 
+	storedUser, err := cfg.dbQueries.GetUserPassword(r.Context(), req.Email)
 	if err != nil {
-		log.Printf("Error in matching passwords: %s", err)
-		erroMessageHandler(w, http.StatusUnauthorized, "Passwords do not match!")
+		if errors.Is(err, sql.ErrNoRows) {
+			erroMessageHandler(w, http.StatusUnauthorized, badCredentials)
+			return
+		}
+		log.Printf("Error looking up user: %s", err)
+		erroMessageHandler(w, http.StatusInternalServerError, "something went wrong")
 		return
 	}
 
-	response := userResponse{
-		ID:        storedPassword.ID,
-		CreatedAt: storedPassword.CreatedAt,
-		UpdatedAt: storedPassword.UpdatedAt,
-		Email:     storedPassword.Email,
+	match, err := auth.CheckPasswordHash(req.Password, storedUser.HashedPassword)
+	if err != nil {
+		log.Printf("Error checking password hash: %s", err)
+		erroMessageHandler(w, http.StatusInternalServerError, "something went wrong")
+		return
 	}
-
-	if match {
-		respondJSON(w, http.StatusOK, response)
+	if !match {
+		erroMessageHandler(w, http.StatusUnauthorized, badCredentials)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusUnauthorized)
+	token, err := auth.MakeJWT(
+		storedUser.ID,
+		cfg.jwtSecret,
+		time.Duration(req.ExpiresInSeconds)*time.Second,
+	)
+	if err != nil {
+		log.Printf("Error creating token: %s", err)
+		erroMessageHandler(w, http.StatusInternalServerError, "something went wrong")
+		return
+	}
+
+	respondJSON(w, http.StatusOK, userResponse{
+		ID:        storedUser.ID,
+		CreatedAt: storedUser.CreatedAt,
+		UpdatedAt: storedUser.UpdatedAt,
+		Email:     storedUser.Email,
+		Token:     token,
+	})
 }
 
 func (cfg *apiConfig) getChirp(w http.ResponseWriter, r *http.Request) {
@@ -211,18 +234,22 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (cfg *apiConfig) createChirp(w http.ResponseWriter, r *http.Request) {
+	tokenString, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		erroMessageHandler(w, http.StatusUnauthorized, "Missing or malformed token")
+		return
+	}
+	userId, err := auth.ValidateJWT(tokenString, cfg.jwtSecret)
+	if err != nil {
+		erroMessageHandler(w, http.StatusUnauthorized, "invalid token")
+		return
+	}
 	type request struct {
-		Body   string    `json:"body"`
-		UserID uuid.UUID `json:"user_id"`
+		Body string `json:"body"`
 	}
 
 	req := request{}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		erroMessageHandler(w, http.StatusBadRequest, "Invalid request")
-		return
-	}
-
-	if req.UserID == uuid.Nil {
 		erroMessageHandler(w, http.StatusBadRequest, "Invalid request")
 		return
 	}
@@ -234,7 +261,7 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, r *http.Request) {
 
 	chirp, err := cfg.dbQueries.CreateChirp(r.Context(), database.CreateChirpParams{
 		Body:   profaneHandler(req.Body),
-		UserID: req.UserID,
+		UserID: userId,
 	})
 
 	if err != nil {
@@ -278,9 +305,13 @@ func main() {
 
 	dbURL := os.Getenv("DB_URL")
 	db, err := sql.Open("postgres", dbURL)
-
 	if err != nil {
 		log.Fatalf("Error opening database: %s", err)
+	}
+
+	jwtSecret := os.Getenv("TOKEN")
+	if jwtSecret == "" {
+		log.Fatal("TOKEN must be set in .env")
 	}
 
 	dbQueries := database.New(db)
@@ -294,6 +325,7 @@ func main() {
 	apiCfg := apiConfig{
 		dbQueries: dbQueries,
 		platform:  os.Getenv("PLATFORM"),
+		jwtSecret: jwtSecret,
 	}
 
 	mux.HandleFunc("GET /api/healthz", healthHandler)
