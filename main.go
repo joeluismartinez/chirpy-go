@@ -19,6 +19,11 @@ import (
 	_ "github.com/lib/pq"
 )
 
+const (
+	accessTokenTTL  = time.Hour
+	refreshTokenTTL = 60 * 24 * time.Hour // 60 days
+)
+
 type apiConfig struct {
 	fileserverHits atomic.Int32
 	dbQueries      *database.Queries
@@ -27,11 +32,12 @@ type apiConfig struct {
 }
 
 type userResponse struct {
-	ID        uuid.UUID `json:"id"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Email     string    `json:"email"`
-	Token     string    `json:"token,omitempty"`
+	ID           uuid.UUID `json:"id"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+	Email        string    `json:"email"`
+	Token        string    `json:"token,omitempty"`
+	RefreshToken string    `json:"refresh_token,omitempty"`
 }
 
 type chirpResponse struct {
@@ -113,9 +119,8 @@ func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
 
 func (cfg *apiConfig) loginUser(w http.ResponseWriter, r *http.Request) {
 	type user struct {
-		Email            string `json:"email"`
-		Password         string `json:"password"`
-		ExpiresInSeconds int    `json:"expires_in_seconds"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
 	}
 
 	req := user{}
@@ -123,12 +128,6 @@ func (cfg *apiConfig) loginUser(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		erroMessageHandler(w, http.StatusBadRequest, "Invalid JSON")
 		return
-	}
-
-	// Missing, zero, negative, or over an hour all fall back to the 1h maximum.
-	const maxExpiresInSeconds = 3600
-	if req.ExpiresInSeconds <= 0 || req.ExpiresInSeconds > maxExpiresInSeconds {
-		req.ExpiresInSeconds = maxExpiresInSeconds
 	}
 
 	const badCredentials = "incorrect email or password"
@@ -155,23 +154,32 @@ func (cfg *apiConfig) loginUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := auth.MakeJWT(
-		storedUser.ID,
-		cfg.jwtSecret,
-		time.Duration(req.ExpiresInSeconds)*time.Second,
-	)
+	token, err := auth.MakeJWT(storedUser.ID, cfg.jwtSecret, accessTokenTTL)
 	if err != nil {
 		log.Printf("Error creating token: %s", err)
 		erroMessageHandler(w, http.StatusInternalServerError, "something went wrong")
 		return
 	}
 
+	refreshToken := auth.MakeRefreshToken()
+	_, err = cfg.dbQueries.CreateRefreshToken(r.Context(), database.CreateRefreshTokenParams{
+		Token:     refreshToken,
+		UserID:    storedUser.ID,
+		ExpiresAt: time.Now().Add(refreshTokenTTL),
+	})
+	if err != nil {
+		log.Printf("Error saving refresh token: %s", err)
+		erroMessageHandler(w, http.StatusInternalServerError, "something went wrong")
+		return
+	}
+
 	respondJSON(w, http.StatusOK, userResponse{
-		ID:        storedUser.ID,
-		CreatedAt: storedUser.CreatedAt,
-		UpdatedAt: storedUser.UpdatedAt,
-		Email:     storedUser.Email,
-		Token:     token,
+		ID:           storedUser.ID,
+		CreatedAt:    storedUser.CreatedAt,
+		UpdatedAt:    storedUser.UpdatedAt,
+		Email:        storedUser.Email,
+		Token:        token,
+		RefreshToken: refreshToken,
 	})
 }
 

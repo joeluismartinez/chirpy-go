@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strings"
@@ -76,4 +78,12 @@ func GetBearerToken(headers http.Header) (string, error) {
 		return "", fmt.Errorf("bearer token is empty")
 	}
 	return token, nil
+}
+
+// MakeRefreshToken returns 256 random bits as a 64-character hex string.
+// crypto/rand.Read never returns an error as of Go 1.24, so it is ignored.
+func MakeRefreshToken() string {
+	key := make([]byte, 32)
+	rand.Read(key)
+	return hex.EncodeToString(key)
 }
