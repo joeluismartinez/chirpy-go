@@ -183,6 +183,52 @@ func (cfg *apiConfig) loginUser(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (cfg *apiConfig) refreshToken(w http.ResponseWriter, r *http.Request) {
+	refreshToken, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		erroMessageHandler(w, http.StatusUnauthorized, "Missing or malformed token")
+		return
+	}
+
+	user, err := cfg.dbQueries.GetUserFromRefreshToken(r.Context(), refreshToken)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			erroMessageHandler(w, http.StatusUnauthorized, "invalid refresh token")
+			return
+		}
+		log.Printf("Error looking up refresh token: %s", err)
+		erroMessageHandler(w, http.StatusInternalServerError, "something went wrong")
+		return
+	}
+
+	token, err := auth.MakeJWT(user.ID, cfg.jwtSecret, accessTokenTTL)
+	if err != nil {
+		log.Printf("Error creating token: %s", err)
+		erroMessageHandler(w, http.StatusInternalServerError, "something went wrong")
+		return
+	}
+
+	respondJSON(w, http.StatusOK, struct {
+		Token string `json:"token"`
+	}{Token: token})
+}
+
+func (cfg *apiConfig) revokeToken(w http.ResponseWriter, r *http.Request) {
+	refreshToken, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		erroMessageHandler(w, http.StatusUnauthorized, "Missing or malformed token")
+		return
+	}
+
+	if err := cfg.dbQueries.RevokeRefreshToken(r.Context(), refreshToken); err != nil {
+		log.Printf("Error revoking refresh token: %s", err)
+		erroMessageHandler(w, http.StatusInternalServerError, "something went wrong")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (cfg *apiConfig) getChirp(w http.ResponseWriter, r *http.Request) {
 	pathId := r.PathValue("id")
 	id, err := uuid.Parse(pathId)
@@ -342,6 +388,8 @@ func main() {
 	mux.HandleFunc("GET /api/chirps/{id}", apiCfg.getChirp)
 	mux.HandleFunc("POST /api/users", apiCfg.createUser)
 	mux.HandleFunc("POST /api/login", apiCfg.loginUser)
+	mux.HandleFunc("POST /api/refresh", apiCfg.refreshToken)
+	mux.HandleFunc("POST /api/revoke", apiCfg.revokeToken)
 	mux.HandleFunc("POST /admin/reset", apiCfg.resetHandler)
 	mux.HandleFunc("GET /admin/metrics", apiCfg.metricsHandler)
 	mux.Handle("/app/", http.StripPrefix("/app/", apiCfg.middlewareMetricsInc(http.FileServer(http.Dir(".")))))
