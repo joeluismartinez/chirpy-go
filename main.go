@@ -48,6 +48,11 @@ type chirpResponse struct {
 	UserID    uuid.UUID `json:"user_id"`
 }
 
+type user struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfg.fileserverHits.Add(1)
@@ -118,11 +123,6 @@ func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (cfg *apiConfig) loginUser(w http.ResponseWriter, r *http.Request) {
-	type user struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
-	}
-
 	req := user{}
 	err := json.NewDecoder(r.Body).Decode(&req)
 	if err != nil {
@@ -335,6 +335,50 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusCreated, resp)
 }
 
+func (cfg *apiConfig) updateUserCreds(w http.ResponseWriter, r *http.Request) {
+	accessToken, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		erroMessageHandler(w, http.StatusUnauthorized, "Missing or malformed token")
+		return
+	}
+	userID, err := auth.ValidateJWT(accessToken, cfg.jwtSecret)
+	if err != nil {
+		erroMessageHandler(w, http.StatusUnauthorized, "invalid token")
+		return
+	}
+
+	req := user{}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		erroMessageHandler(w, http.StatusBadRequest, "Invalid JSON")
+		return
+	}
+
+	hashed, err := auth.HashPassword(req.Password)
+	if err != nil {
+		log.Printf("Error hashing password: %s", err)
+		erroMessageHandler(w, http.StatusInternalServerError, "something went wrong")
+		return
+	}
+
+	updated, err := cfg.dbQueries.UpdateUser(r.Context(), database.UpdateUserParams{
+		ID:             userID,
+		Email:          req.Email,
+		HashedPassword: hashed,
+	})
+	if err != nil {
+		log.Printf("Error updating user: %s", err)
+		erroMessageHandler(w, http.StatusInternalServerError, "something went wrong")
+		return
+	}
+
+	respondJSON(w, http.StatusOK, userResponse{
+		ID:        updated.ID,
+		CreatedAt: updated.CreatedAt,
+		UpdatedAt: updated.UpdatedAt,
+		Email:     updated.Email,
+	})
+}
+
 func profaneHandler(message string) string {
 	profaneListy := []string{"kerfuffle", "sharbert", "fornax"}
 	iterMessage := strings.Split(message, " ")
@@ -388,6 +432,7 @@ func main() {
 	mux.HandleFunc("GET /api/chirps/{id}", apiCfg.getChirp)
 	mux.HandleFunc("POST /api/users", apiCfg.createUser)
 	mux.HandleFunc("POST /api/login", apiCfg.loginUser)
+	mux.HandleFunc("PUT /api/users", apiCfg.updateUserCreds)
 	mux.HandleFunc("POST /api/refresh", apiCfg.refreshToken)
 	mux.HandleFunc("POST /api/revoke", apiCfg.revokeToken)
 	mux.HandleFunc("POST /admin/reset", apiCfg.resetHandler)
