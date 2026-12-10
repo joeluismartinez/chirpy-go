@@ -371,7 +371,7 @@ func (cfg *apiConfig) updateUserCreds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respondJSON(w, http.StatusOK, userResponse{
+	respondJSON(w, http.StatusCreated, userResponse{
 		ID:        updated.ID,
 		CreatedAt: updated.CreatedAt,
 		UpdatedAt: updated.UpdatedAt,
