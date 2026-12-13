@@ -335,6 +335,50 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusCreated, resp)
 }
 
+func (cfg *apiConfig) deleteChirps(w http.ResponseWriter, r *http.Request) {
+	accessToken, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		erroMessageHandler(w, http.StatusUnauthorized, "Missing or malformed token")
+		return
+	}
+
+	userID, err := auth.ValidateJWT(accessToken, cfg.jwtSecret)
+	if err != nil {
+		erroMessageHandler(w, http.StatusUnauthorized, "invalid token")
+		return
+	}
+
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		erroMessageHandler(w, http.StatusBadRequest, "Invalid chirp ID")
+		return
+	}
+
+	chirp, err := cfg.dbQueries.GetChirp(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			erroMessageHandler(w, http.StatusNotFound, "chirp not found")
+			return
+		}
+		log.Printf("Error looking up chirp: %s", err)
+		erroMessageHandler(w, http.StatusInternalServerError, "something went wrong")
+		return
+	}
+
+	if chirp.UserID != userID {
+		erroMessageHandler(w, http.StatusForbidden, "you can only delete your own chirps")
+		return
+	}
+
+	if err := cfg.dbQueries.DeleteChirp(r.Context(), chirp.ID); err != nil {
+		log.Printf("Error deleting chirp: %s", err)
+		erroMessageHandler(w, http.StatusInternalServerError, "something went wrong")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (cfg *apiConfig) updateUserCreds(w http.ResponseWriter, r *http.Request) {
 	accessToken, err := auth.GetBearerToken(r.Header)
 	if err != nil {
@@ -430,6 +474,7 @@ func main() {
 	mux.HandleFunc("POST /api/chirps", apiCfg.createChirp)
 	mux.HandleFunc("GET /api/chirps", apiCfg.getChirps)
 	mux.HandleFunc("GET /api/chirps/{id}", apiCfg.getChirp)
+	mux.HandleFunc("DELETE /api/chirps/{id}", apiCfg.deleteChirps)
 	mux.HandleFunc("POST /api/users", apiCfg.createUser)
 	mux.HandleFunc("POST /api/login", apiCfg.loginUser)
 	mux.HandleFunc("PUT /api/users", apiCfg.updateUserCreds)
