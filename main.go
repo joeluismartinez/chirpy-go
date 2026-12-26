@@ -36,6 +36,7 @@ type userResponse struct {
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 	Email        string    `json:"email"`
+	IsChirpyRed  bool      `json:"is_chirpy_red"`
 	Token        string    `json:"token,omitempty"`
 	RefreshToken string    `json:"refresh_token,omitempty"`
 }
@@ -51,6 +52,13 @@ type chirpResponse struct {
 type user struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+}
+
+type upgradedWebHook struct {
+	Event string `json:"event"`
+	Data  struct {
+		UserID uuid.UUID `json:"user_id"`
+	}
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -113,10 +121,11 @@ func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response := userResponse{
-		ID:        insertNewUser.ID,
-		CreatedAt: insertNewUser.CreatedAt,
-		UpdatedAt: insertNewUser.UpdatedAt,
-		Email:     insertNewUser.Email,
+		ID:          insertNewUser.ID,
+		CreatedAt:   insertNewUser.CreatedAt,
+		UpdatedAt:   insertNewUser.UpdatedAt,
+		Email:       insertNewUser.Email,
+		IsChirpyRed: insertNewUser.IsChirpyRed,
 	}
 
 	respondJSON(w, http.StatusCreated, response)
@@ -178,6 +187,7 @@ func (cfg *apiConfig) loginUser(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:    storedUser.CreatedAt,
 		UpdatedAt:    storedUser.UpdatedAt,
 		Email:        storedUser.Email,
+		IsChirpyRed:  storedUser.IsChirpyRed,
 		Token:        token,
 		RefreshToken: refreshToken,
 	})
@@ -416,11 +426,37 @@ func (cfg *apiConfig) updateUserCreds(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusOK, userResponse{
-		ID:        updated.ID,
-		CreatedAt: updated.CreatedAt,
-		UpdatedAt: updated.UpdatedAt,
-		Email:     updated.Email,
+		ID:          updated.ID,
+		CreatedAt:   updated.CreatedAt,
+		UpdatedAt:   updated.UpdatedAt,
+		Email:       updated.Email,
+		IsChirpyRed: updated.IsChirpyRed,
 	})
+}
+
+func (cfg *apiConfig) upgradeWebhook(w http.ResponseWriter, r *http.Request) {
+	decoder := json.NewDecoder(r.Body)
+	params := upgradedWebHook{}
+	if err := decoder.Decode(&params); err != nil {
+		erroMessageHandler(w, http.StatusBadRequest, "something went wrong")
+	}
+	if params.Event != "user.upgraded" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if params.Event == "user.upgraded" {
+		_, err := cfg.dbQueries.UpgradeUserToChirpyRed(r.Context(), params.Data.UserID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				erroMessageHandler(w, http.StatusNotFound, "User not found")
+				return
+			}
+			erroMessageHandler(w, http.StatusInternalServerError, "Couldn't upgrade user")
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return
 }
 
 func profaneHandler(message string) string {
@@ -478,6 +514,7 @@ func main() {
 	mux.HandleFunc("POST /api/users", apiCfg.createUser)
 	mux.HandleFunc("POST /api/login", apiCfg.loginUser)
 	mux.HandleFunc("PUT /api/users", apiCfg.updateUserCreds)
+	mux.HandleFunc("POST /api/polka/webhooks", apiCfg.upgradeWebhook)
 	mux.HandleFunc("POST /api/refresh", apiCfg.refreshToken)
 	mux.HandleFunc("POST /api/revoke", apiCfg.revokeToken)
 	mux.HandleFunc("POST /admin/reset", apiCfg.resetHandler)
